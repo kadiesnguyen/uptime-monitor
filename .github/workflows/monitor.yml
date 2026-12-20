@@ -42,6 +42,8 @@ jobs:
             done
             [ "$ok" = 1 ] || down="$down$(echo "$url" | sed -E 's#https?://([^/]+).*#\1#') (HTTP $code)"$'\n'
           done
+          # $(...) drops the trailing newline, so both sides compare in the same form
+          down=$(printf '%s' "$down")
           prev=$(cat state.txt 2>/dev/null || true)
           printf '%s' "$down" > state.txt
           if [ "$down" = "$prev" ]; then echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
