@@ -1,0 +1,70 @@
+name: Uptime monitor
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: state.txt
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: Check sites and notify Telegram on change
+        id: check
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_IDS: ${{ secrets.TG_CHAT_IDS }}
+          MONITOR_URLS: ${{ secrets.MONITOR_URLS }}
+        run: |
+          down=""
+          for url in $MONITOR_URLS; do
+            ok=0
+            # 3 tries, 20 s apart: one slow answer is not an outage
+            for try in 1 2 3; do
+              code=$(curl -s -o /dev/null -m 20 -w "%{http_code}" "$url" || true)
+              if [ "$code" -ge 200 ] && [ "$code" -lt 400 ]; then ok=1; break; fi
+              sleep 20
+            done
+            [ "$ok" = 1 ] || down="$down$(echo "$url" | sed -E 's#https?://([^/]+).*#\1#') (HTTP $code)"$'\n'
+          done
+          prev=$(cat state.txt 2>/dev/null || true)
+          printf '%s' "$down" > state.txt
+          if [ "$down" = "$prev" ]; then echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          now=$(TZ=Asia/Ho_Chi_Minh date '+%H:%M %d/%m/%Y')
+          if [ -n "$down" ]; then
+            text="🔴 KHÔNG TRUY CẬP ĐƯỢC ($now)"$'\n'"$down"$'\n'"Kiểm tra VPS 14.225.212.26 / Dokploy."
+          else
+            text="🟢 Tất cả web đã hoạt động lại ($now)"
+          fi
+          for id in $TG_CHAT_IDS; do
+            curl -s -m 20 "https://api.telegram.org/bot$TG_TOKEN/sendMessage" \
+              --data-urlencode "chat_id=$id" --data-urlencode "text=$text" -o /dev/null || true
+          done
+
+      - uses: actions/cache/save@v4
+        if: steps.check.outputs.changed == 'true'
+        with:
+          path: state.txt
+          key: state-${{ github.run_id }}
+
+      # GitHub pauses cron workflows after 60 days without commits; re-enabling resets that timer.
+      - name: Keep the schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/monitor.yml/enable" || true
